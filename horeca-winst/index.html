@@ -38,9 +38,12 @@ tr.b td{font-weight:700}tr.s td{color:var(--mut)}tr.s td:first-child{padding-lef
 
 <!-- DAG -->
 <section id="v_dag">
-  <div class="card"><div class="row"><label>Dag<input type="date" id="dd"></label></div><div id="dres"></div></div>
-  <div class="card"><h2>Laatste 14 dagen</h2><div id="chart"></div><small>Dagcijfers zijn een schatting: inkoop en personeel worden verdeeld over de dagen van de maand naar omzet, vaste kosten per open dag. De maandcijfers zijn exact.</small></div>
-  <div class="card"><h2>Bericht van de dag</h2><pre id="msg"></pre><div class="row" style="margin-top:10px"><button id="copy">Kopieer</button></div></div>
+  <div class="card"><div class="row"><button id="dprev">←</button><label>Dag<input type="date" id="dd"></label><button id="dnext">→</button><span id="dname" class="mut"></span></div></div>
+  <div class="card"><h2>Winstanalyse van de dag</h2><div style="overflow:auto"><table id="dtab"></table></div><div id="dins"></div></div>
+  <div class="card"><h2>Laatste 14 dagen: resultaat per zaak</h2><div id="chart"></div></div>
+  <div class="card"><h2>Alle dagen van de maand</h2><div style="overflow:auto"><table id="dmonth"></table></div><small>Tik op een rij om die dag te openen. De som van de dagen kan iets afwijken van "Maand (exact)": vaste kosten dekken ook de dagen dat je gesloten was, en de maandrij telt die volledig mee.</small></div>
+  <div class="card"><h2>Bericht van de dag</h2><pre id="msg"></pre><div class="row" style="margin-top:10px"><button id="copy">Kopieer</button></div>
+  <p class="mut" style="margin-bottom:0"><small>Dagcijfers zijn deels een schatting: inkoop en personeel zonder vaste dag worden over de dagen van de maand verdeeld naar omzet, vaste kosten per open dag. Kosten die je als "precies deze dag" invoert, komen exact op die dag. De maandcijfers zijn altijd exact.</small></p></div>
 </section>
 
 <!-- MAAND -->
@@ -70,8 +73,9 @@ tr.b td{font-weight:700}tr.s td{color:var(--mut)}tr.s td:first-child{padding-lef
       <label>Bedrag excl. btw<input type="number" step="0.01" id="k_b"></label>
       <label>Omschrijving<input id="k_o" placeholder="bv. Sligro, loon nov"></label>
       <label>Herhaal nog x maanden<input type="number" id="k_r" value="0" min="0" max="24" style="width:90px"></label>
+      <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="k_dag"> Hoort bij precies deze dag</label>
       <button class="p" id="k_save">Opslaan</button></div>
-    <small>Herhalen is handig voor huur, lening en verzekering.</small></div>
+    <small>Herhalen is handig voor huur, lening en verzekering. Vink "precies deze dag" aan voor het loon van die dag of een levering die op die dag verbruikt wordt: dan telt het op die dag en niet verdeeld over de maand.</small></div>
   <div class="card"><h2>Import uit CSV</h2>
     <p class="mut" style="margin-top:0">Werkt met elke export. Bedragen met komma of punt worden herkend.</p>
     <div class="row"><input type="file" id="f" accept=".csv,text/csv,.txt"><small id="impmsg"></small></div>
@@ -134,9 +138,9 @@ function pl(ids,m){
 function dayRes(id,d){
   const zk=Z(id),m=d.slice(0,7),v=(S.dagen[id]||{})[d],o=oEx(v);let mo=0;
   Object.entries(S.dagen[id]||{}).forEach(([k,x])=>{if(k.startsWith(m))mo+=oEx(x)});
-  const share=mo?o/mo:0,g={inkoop:0,personeel:0,var:0,vast:0};
-  S.kosten.forEach(k=>{if(k.z===id&&k.d.startsWith(m)&&CATS[k.cat])g[CATS[k.cat].g]+=k.b});
-  const r={has:!!v,omzet:o,inkoop:g.inkoop*share,pers:g.personeel*share,var:g.var*share,vast:v?g.vast/zk.open:0};
+  const share=mo?o/mo:0,g={inkoop:0,personeel:0,var:0,vast:0},e={inkoop:0,personeel:0,var:0,vast:0};
+  S.kosten.forEach(k=>{if(k.z!==id||!CATS[k.cat])return;const gg=CATS[k.cat].g;if(k.dag){if(k.d===d)e[gg]+=k.b}else if(k.d.startsWith(m))g[gg]+=k.b});
+  const r={has:!!v,omzet:o,inkoop:g.inkoop*share+e.inkoop,pers:g.personeel*share+e.personeel,var:g.var*share+e.var,vast:(v?g.vast/zk.open:0)+e.vast};
   r.netto=r.omzet-r.inkoop-r.pers-r.var-r.vast;r.prime=o?(r.inkoop+r.pers)/o*100:NaN;return r}
 function dayAll(ids,d){const t={has:false,omzet:0,inkoop:0,pers:0,var:0,vast:0,netto:0};
   ids.forEach(id=>{const r=dayRes(id,d);if(r.has)t.has=true;['omzet','inkoop','pers','var','vast','netto'].forEach(k=>t[k]+=r[k])});
@@ -153,7 +157,7 @@ function render(){
   document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>{view=b.dataset.v;render()});
   document.querySelectorAll('#zaken button').forEach(b=>b.onclick=()=>{cur=b.dataset.z;render()});
   NAV.forEach(([k])=>$('v_'+k).classList.toggle('hide',k!=view));
-  $('zaken').classList.toggle('hide',view=='set'||view=='inv');
+  $('zaken').classList.toggle('hide',view=='set'||view=='inv'||view=='dag');
   backupNote();
   ({dag:rDag,maand:rMaand,inv:rInv,bk:rBk,set:rSet})[view]();
 }
@@ -162,39 +166,70 @@ function backupNote(){const has=S.kosten.length||Object.values(S.dagen).some(o=>
   $('bk').innerHTML=has&&old?'<div class="alert">Je hebt geen recente back-up. Ga naar Instellingen en download er een.</div>':''}
 
 /* ---------- DAG ---------- */
-function rDag(){
-  const ids=zids();if(!dayDate)dayDate=lastDate(ids)||today();$('dd').value=dayDate;
-  $('sub').textContent=cur=='all'?'· beide zaken':'· '+Z(cur).naam;
-  const r=dayAll(ids,dayDate);
-  if(!r.has){$('dres').innerHTML=`<p class="mut">Geen omzet ingevoerd voor ${dayDate}. Ga naar Invoeren.</p>`}
-  else $('dres').innerHTML=`<small>Geschatte winst op ${dayDate}</small><div class="big ${r.netto>=0?'ok':'bad'}">${eur(r.netto)}</div>
-  <div class="grid" style="margin-top:10px">
-  <div class="kpi"><span>Omzet excl. btw</span><b>${eur(r.omzet)}</b></div>
-  <div class="kpi"><span>Inkoop (geschat)</span><b>${eur(r.inkoop)} <small>${pc(r.inkoop,r.omzet)}</small></b></div>
-  <div class="kpi"><span>Personeel (geschat)</span><b>${eur(r.pers)} <small>${pc(r.pers,r.omzet)}</small></b></div>
-  <div class="kpi"><span>Commissies en betaalkosten</span><b>${eur(r.var)}</b></div>
-  <div class="kpi"><span>Vaste kosten per dag</span><b>${eur(r.vast)}</b></div>
-  <div class="kpi"><span>Prime cost (doel ${doel()}%)</span><b class="${cls(r.prime)}">${isFinite(r.prime)?Math.round(r.prime)+'%':'–'}</b></div></div>`;
-  chart(ids);
-  const m=pl(ids,dayDate.slice(0,7));
-  $('msg').textContent=r.has?`☀️ ${cur=='all'?'Beide zaken':Z(cur).naam}, ${dayDate}
-Geschatte winst: ${eur(r.netto)}
-Omzet: ${eur(r.omzet)} (excl. btw)
-Inkoop ${pc(r.inkoop,r.omzet)} · Personeel ${pc(r.pers,r.omzet)} · Prime cost ${isFinite(r.prime)?Math.round(r.prime)+'%':'–'} ${r.prime<=doel()?'✅':'⚠️'}
+const WDN=['zondag','maandag','dinsdag','woensdag','donderdag','vrijdag','zaterdag'],WDS=['zo','ma','di','wo','do','vr','za'];
+const wdOf=d=>new Date(d+'T12:00:00Z').getUTCDay();
+const avg=(a,k)=>a.reduce((s,x)=>s+x[k],0)/a.length;
+const COL=['var(--acc)','var(--warn)','var(--ok)','var(--bad)'];
+const pcls=(p,d)=>!isFinite(p)?'':p<=d?'ok':p<=d+5?'warn':'bad';
 
-Deze maand: ${eur(m.netto)} resultaat op ${eur(m.omzet)} omzet (${m.dagen} dagen)`:'';
+function insights(id,d,r){
+  const zk=Z(id),o=[],m=d.slice(0,7),wdn=WDN[wdOf(d)];
+  const prev=[];for(let k=1;k<=8;k++){const x=dayRes(id,addDays(d,-7*k));if(x.has)prev.push(x)}
+  if(prev.length>=3){const ao=avg(prev,'omzet'),an=avg(prev,'netto'),dv=ao?(r.omzet-ao)/ao*100:0;
+    o.push(`Omzet is <b>${Math.abs(Math.round(dv))}% ${dv>=0?'hoger':'lager'}</b> dan een gemiddelde ${wdn} (${eur(ao)}, ${prev.length} weken). Winst ${eur(r.netto)} tegenover gemiddeld ${eur(an)}.`)}
+  else o.push(`<span class="mut">Te weinig vergelijkbare ${wdn}en (${prev.length}, minstens 3 nodig) voor een vergelijking met eerdere weken.</span>`);
+  const vp=r.omzet?(r.inkoop+r.pers+r.var)/r.omzet:NaN;
+  if(isFinite(vp)){if(vp<1){const be=r.vast/(1-vp);o.push(`Break-even dagomzet: <b>${eur(be)}</b> excl. btw. Je haalde ${eur(r.omzet)} ${r.omzet>=be?'✅':'⚠️ onder break-even'}.`)}
+    else o.push('⚠️ Inkoop, personeel en commissies zijn samen hoger dan de omzet van deze dag. Controleer die kosten.')}
+  if(isFinite(r.prime))o.push(`Prime cost <b>${Math.round(r.prime)}%</b> (doel ${zk.doel}%): ${r.prime<=zk.doel?'binnen het doel ✅':'<b>boven het doel</b>. Kijk eerst naar personeel ('+pc(r.pers,r.omzet)+') en inkoop ('+pc(r.inkoop,r.omzet)+').'}`);
+  const days=Object.keys(S.dagen[id]||{}).filter(x=>x.startsWith(m)).map(x=>({d:x,n:dayRes(id,x).netto})).sort((a,b)=>b.n-a.n);
+  if(days.length>=3){const rk=days.findIndex(x=>x.d===d)+1;o.push(`Rang ${rk} van ${days.length} dagen deze maand (beste: de ${+days[0].d.slice(8)}e met ${eur(days[0].n)}, zwakste: de ${+days[days.length-1].d.slice(8)}e met ${eur(days[days.length-1].n)}).`)}
+  const exact=S.kosten.some(k=>k.z===id&&k.dag&&k.d===d&&CATS[k.cat]?.g==='personeel');
+  o.push(exact?'Personeel is exact voor deze dag ingevoerd.':'<span class="mut">Personeel is een verdeling over de maand. Voer het loon van deze dag in met "precies deze dag" voor een exacte dagwinst.</span>');
+  return o}
+
+function rDag(){
+  const ids=S.zaken.map(z=>z.id);if(!dayDate)dayDate=lastDate(ids)||today();$('dd').value=dayDate;
+  $('sub').textContent='· beide zaken';$('dname').textContent=WDN[wdOf(dayDate)];
+  const rs=S.zaken.map(z=>dayRes(z.id,dayDate)),t=dayAll(ids,dayDate);
+  const cols=[...rs.map((r,i)=>({n:S.zaken[i].naam,r,dl:S.zaken[i].doel})),{n:'Samen',r:t,dl:60}];
+  const cell=(r,k,pb)=>r.has?eur(r[k])+(pb?` <small class="mut">${pc(r[k],r.omzet)}</small>`:''):'–';
+  const line=(l,k,pb,c='')=>`<tr class="${c}"><td>${l}</td>${cols.map(c=>`<td>${cell(c.r,k,pb)}</td>`).join('')}</tr>`;
+  $('dtab').innerHTML=`<tr><th></th>${cols.map(c=>`<th>${esc(c.n)}</th>`).join('')}</tr>`+
+   line('Omzet excl. btw','omzet',false,'b')+line('Inkoop','inkoop',true)+line('Personeel','pers',true)+line('Commissies en betaalkosten','var',true)+line('Vaste kosten','vast',true)+
+   `<tr class="b"><td>Winst van de dag</td>${cols.map(c=>`<td class="${c.r.has?(c.r.netto>=0?'ok':'bad'):''}">${cell(c.r,'netto')}</td>`).join('')}</tr>`+
+   `<tr><td>Winstmarge</td>${cols.map(c=>`<td>${c.r.has?pc(c.r.netto,c.r.omzet):'–'}</td>`).join('')}</tr>`+
+   `<tr><td>Prime cost</td>${cols.map(c=>`<td class="${c.r.has?pcls(c.r.prime,c.dl):''}">${c.r.has&&isFinite(c.r.prime)?Math.round(c.r.prime)+'%':'–'}</td>`).join('')}</tr>`;
+  $('dins').innerHTML=S.zaken.map((z,i)=>`<h3>${esc(z.naam)}</h3>`+(rs[i].has?`<ul style="margin:0;padding-left:18px">${insights(z.id,dayDate,rs[i]).map(x=>`<li>${x}</li>`).join('')}</ul>`:'<div class="alert">Geen omzet ingevoerd voor deze dag.</div>')).join('');
+  chart();monthTable(ids);
+  const m=pl(ids,dayDate.slice(0,7));
+  $('msg').textContent=t.has?`☀️ Dagwinst ${dayDate} (${WDN[wdOf(dayDate)]})
+${S.zaken.map((z,i)=>rs[i].has?`${z.naam}: ${eur(rs[i].netto)} winst · omzet ${eur(rs[i].omzet)} · prime cost ${isFinite(rs[i].prime)?Math.round(rs[i].prime)+'%':'–'} ${rs[i].prime<=z.doel?'✅':'⚠️'}`:`${z.naam}: geen omzet ingevoerd`).join('\n')}
+Samen: ${eur(t.netto)}
+
+Deze maand tot nu: ${eur(m.netto)} resultaat op ${eur(m.omzet)} omzet`:'';
 }
-function chart(ids){
+function chart(){
   const ds=[];for(let i=13;i>=0;i--)ds.push(addDays(dayDate,-i));
-  const vals=ds.map(d=>{const r=dayAll(ids,d);return r.has?r.netto:null});
-  const max=Math.max(1,...vals.filter(v=>v!==null).map(Math.abs)),w=640,h=160,bw=w/ds.length;
-  $('chart').innerHTML=`<svg viewBox="0 0 ${w} ${h+20}" width="100%" role="img" aria-label="Resultaat per dag"><line x1="0" x2="${w}" y1="${h/2}" y2="${h/2}" stroke="var(--line)"/>
-  ${vals.map((v,i)=>{const x=i*bw;const lab=`<text x="${x+bw/2}" y="${h+14}" text-anchor="middle" font-size="10" fill="var(--mut)">${ds[i].slice(8)}</text>`;
-   if(v===null)return `<rect x="${x+bw/2-3}" y="${h/2-3}" width="6" height="6" rx="3" fill="var(--mut)" opacity=".4"><title>${ds[i]}: geen data</title></rect>`+lab;
-   const bh=Math.abs(v)/max*(h/2-6),y=v>=0?h/2-bh:h/2;
-   return `<rect x="${x+4}" y="${y}" width="${bw-8}" height="${Math.max(bh,1)}" rx="3" fill="${v>=0?'var(--ok)':'var(--bad)'}"><title>${ds[i]}: ${eur(v)}</title></rect>`+lab}).join('')}</svg><small>Een grijs bolletje betekent: geen omzet ingevoerd (gesloten of vergeten).</small>`;
+  const nz=S.zaken.length,vals=ds.map(d=>S.zaken.map(z=>{const r=dayRes(z.id,d);return r.has?r.netto:null}));
+  const max=Math.max(1,...vals.flat().filter(v=>v!==null).map(Math.abs)),w=640,h=160,bw=w/ds.length;
+  $('chart').innerHTML=`<div class="row" style="margin-bottom:6px">${S.zaken.map((z,i)=>`<small><span style="color:${COL[i]}">■</span> ${esc(z.naam)}</small>`).join('')}</div>
+  <svg viewBox="0 0 ${w} ${h+20}" width="100%" role="img" aria-label="Winst per dag per zaak"><line x1="0" x2="${w}" y1="${h/2}" y2="${h/2}" stroke="var(--line)"/>
+  ${ds.map((d,i)=>{const x=i*bw,sw=(bw-6)/nz;
+   const bars=vals[i].map((v,j)=>{if(v===null)return '';const bh=Math.abs(v)/max*(h/2-6),y=v>=0?h/2-bh:h/2;return `<rect x="${x+3+j*sw}" y="${y}" width="${sw-1}" height="${Math.max(bh,1)}" rx="2" fill="${COL[j]}" opacity="${v>=0?1:.55}"><title>${esc(S.zaken[j].naam)} ${d}: ${eur(v)}</title></rect>`}).join('');
+   return `<g${d===dayDate?'':' opacity=".85"'}>${bars}<text x="${x+bw/2}" y="${h+14}" text-anchor="middle" font-size="10" fill="${d===dayDate?'var(--ink)':'var(--mut)'}" ${d===dayDate?'font-weight="700"':''}>${d.slice(8)}</text></g>`}).join('')}</svg>
+  <small>Lichte staven zijn verlies. Geen staaf betekent: geen omzet ingevoerd (gesloten of vergeten).</small>`;
+}
+function monthTable(ids){
+  const m=dayDate.slice(0,7),n=dim(m);let h=`<tr><th>Dag</th>${S.zaken.map(z=>`<th>${esc(z.naam)} omzet</th><th>winst</th>`).join('')}<th>Samen winst</th></tr>`;
+  for(let d=1;d<=n;d++){const ds=`${m}-${String(d).padStart(2,'0')}`,rs=S.zaken.map(z=>dayRes(z.id,ds)),any=rs.some(r=>r.has),tot=rs.reduce((s,r)=>s+(r.has?r.netto:0),0);
+    h+=`<tr data-d="${ds}" style="cursor:pointer;${ds===dayDate?'background:var(--bg);font-weight:700':''}"><td>${WDS[wdOf(ds)]} ${d}</td>${rs.map(r=>r.has?`<td>${eur(r.omzet)}</td><td class="${r.netto>=0?'ok':'bad'}">${eur(r.netto)}</td>`:'<td>–</td><td>–</td>').join('')}<td class="${any?(tot>=0?'ok':'bad'):''}">${any?eur(tot):'–'}</td></tr>`}
+  const ps=S.zaken.map(z=>pl([z.id],m)),pt=pl(ids,m);
+  h+=`<tr class="b"><td>Maand (exact)</td>${ps.map(p=>`<td>${eur(p.omzet)}</td><td class="${p.netto>=0?'ok':'bad'}">${eur(p.netto)}</td>`).join('')}<td class="${pt.netto>=0?'ok':'bad'}">${eur(pt.netto)}</td></tr>`;
+  $('dmonth').innerHTML=h;document.querySelectorAll('#dmonth tr[data-d]').forEach(tr=>tr.onclick=()=>{dayDate=tr.dataset.d;render();scrollTo(0,0)});
 }
 $('dd').onchange=e=>{dayDate=e.target.value;render()};
+$('dprev').onclick=()=>{dayDate=addDays(dayDate,-1);render()};$('dnext').onclick=()=>{dayDate=addDays(dayDate,1);render()};
 $('copy').onclick=()=>navigator.clipboard&&navigator.clipboard.writeText($('msg').textContent);
 
 /* ---------- MAAND ---------- */
@@ -251,8 +286,8 @@ $('o_save').onclick=()=>{const z=$('fz').value,d=$('o_d').value;if(!d)return ale
   (S.dagen[z]=S.dagen[z]||{})[d]=v;save();dayDate=d;alert('Opgeslagen: '+d)};
 $('k_save').onclick=()=>{const z=$('fz').value,d=$('k_d').value,b=parseFloat($('k_b').value);if(!d||isNaN(b))return alert('Vul datum en bedrag in.');
   const n=Math.min(24,Math.max(0,+$('k_r').value||0));let m=d;
-  for(let i=0;i<=n;i++){S.kosten.push({id:uid(),z,d:m,cat:$('k_c').value,b,oms:$('k_o').value});m=nextMonth(m.slice(0,7))+m.slice(7,10).replace(/^-(29|30|31)$/,'-28')}
-  save();$('k_b').value='';$('k_o').value='';$('k_r').value=0;alert(n?`Opgeslagen (${n+1} maanden).`:'Opgeslagen.')};
+  for(let i=0;i<=n;i++){S.kosten.push({id:uid(),z,d:m,cat:$('k_c').value,b,oms:$('k_o').value,dag:$('k_dag').checked});m=nextMonth(m.slice(0,7))+m.slice(7,10).replace(/^-(29|30|31)$/,'-28')}
+  save();$('k_dag').checked=false;$('k_b').value='';$('k_o').value='';$('k_r').value=0;alert(n?`Opgeslagen (${n+1} maanden).`:'Opgeslagen.')};
 
 /* CSV */
 let rows=[];
