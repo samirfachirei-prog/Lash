@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dagwinst</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1d1d1b;--mut:#6b6b66;--line:#e4e2dc;--ok:#1f8a4c;--warn:#c98a00;--bad:#c2372f;--acc:#2b4acb}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1e1e1c;--ink:#f1f0ec;--mut:#9a9a93;--line:#323230;--ok:#4cc27f;--warn:#e3b13a;--bad:#ef6b62;--acc:#8ea2ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:8px 0}h2{font-size:16px;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+button,select,input,textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+button{cursor:pointer}button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+button.on{background:var(--ink);color:var(--bg)}
+label{display:flex;flex-direction:column;font-size:13px;color:var(--mut);gap:4px}
+input{width:150px}
+.big{font-size:40px;font-weight:700;letter-spacing:-1px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kpi{border:1px solid var(--line);border-radius:12px;padding:10px}.kpi b{display:block;font-size:20px}.kpi span{font-size:12px;color:var(--mut)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+pre{white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;margin:0}
+small,.mut{color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+</style>
+</head>
+<body>
+<main>
+<h1>Dagwinst <small id="sub"></small></h1>
+<div class="tabs" id="zaken"></div>
+
+<div class="card" id="result"></div>
+
+<div class="card"><h2>Laatste 14 dagen: resultaat per dag</h2><div id="chart"></div></div>
+
+<div class="card"><h2>WhatsApp-bericht van de dag</h2><pre id="msg"></pre>
+<div class="row" style="margin-top:10px"><button id="copy">Kopieer</button><small>Later wordt dit elke ochtend automatisch verstuurd.</small></div></div>
+
+<div class="card"><h2>Dag invoeren</h2>
+<div class="row">
+<label>Datum<input type="date" id="d"></label>
+<label>Omzet incl. btw (€)<input type="number" id="o" step="0.01"></label>
+<label>Personeelskost (€)<input type="number" id="p" step="0.01"></label>
+<label>Inkoop excl. btw (€)<input type="number" id="i" step="0.01"></label>
+<button class="p" id="save">Opslaan</button></div></div>
+
+<div class="card"><h2>Import uit kassa of planningstool (CSV)</h2>
+<p class="mut" style="margin-top:0">Werkt met elke export. Kies het bestand en geef aan welke kolom de datum en het bedrag is. Per dag wordt opgeteld.</p>
+<div class="row">
+<input type="file" id="f" accept=".csv,text/csv,.txt">
+<label>Wat is dit?<select id="cat"><option value="o">Omzet (incl. btw)</option><option value="p">Personeelskost</option><option value="i">Inkoop (excl. btw)</option></select></label>
+<label>Datumkolom<select id="cd"></select></label>
+<label>Bedragkolom<select id="ca"></select></label>
+<button id="imp" class="p">Importeren</button></div>
+<small id="impmsg"></small></div>
+
+<div class="card"><h2>Instellingen van deze zaak</h2>
+<div class="row">
+<label>Naam<input id="s_naam"></label>
+<label>Gem. btw op omzet (%)<input type="number" id="s_btw"></label>
+<label>Vaste kosten per maand (€)<input type="number" id="s_vast"></label>
+<label>Open dagen per maand<input type="number" id="s_dagen"></label>
+<label>Doel prime cost (%)<input type="number" id="s_doel"></label>
+<button id="s_save">Opslaan</button></div>
+<small>Vaste kosten: huur, lening, energie, verzekering, boekhouder. Prime cost = inkoop + personeel als % van omzet excl. btw. Onder 60% is gezond.</small></div>
+
+<div class="card"><h2>Alle dagen</h2><div style="overflow:auto"><table id="tbl"></table></div></div>
+</main>
+<script>
+const KEY='dagwinst.v1';
+const $=id=>document.getElementById(id);
+const eur=n=>(n<0?'-':'')+'€'+Math.abs(Math.round(n)).toLocaleString('nl-BE');
+const pct=n=>isFinite(n)?Math.round(n)+'%':'–';
+const def=()=>({zaken:[{id:1,naam:'Zaak 1',btw:15,vast:0,dagen:26,doel:60,dagen_data:{}},{id:2,naam:'Zaak 2',btw:15,vast:0,dagen:26,doel:60,dagen_data:{}}]});
+let S;try{S=JSON.parse(localStorage.getItem(KEY))||def()}catch(e){S=def()}
+let cur=S.zaken[0].id;
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const z=()=>S.zaken.find(x=>x.id==cur);
+const iso=d=>d.toISOString().slice(0,10);
+const today=()=>iso(new Date());
+
+function calc(zk,v){ // v: {o,p,i}
+  const omzet=(v.o||0)/(1+zk.btw/100);
+  const prime=(v.i||0)+(v.p||0);
+  const vast=zk.vast/zk.dagen;
+  return {omzet,inkoop:v.i||0,pers:v.p||0,prime,primePct:omzet?prime/omzet*100:NaN,
+    bruto:omzet-prime,vast,netto:omzet-prime-vast};
+}
+function sum(zk,days){const t={o:0,p:0,i:0};days.forEach(d=>{const v=zk.dagen_data[d]||{};t.o+=v.o||0;t.p+=v.p||0;t.i+=v.i||0});return t}
+function last(zk){const k=Object.keys(zk.dagen_data).sort();return k[k.length-1]}
+function cls(zk,p){return !isFinite(p)?'':p<=zk.doel?'ok':p<=zk.doel+5?'warn':'bad'}
+
+function render(){
+  $('zaken').innerHTML=S.zaken.map(x=>`<button class="${x.id==cur?'on':''}" data-id="${x.id}">${x.naam}</button>`).join('')+`<button data-id="all" class="${cur=='all'?'on':''}">Samen</button>`;
+  document.querySelectorAll('#zaken button').forEach(b=>b.onclick=()=>{cur=b.dataset.id=='all'?'all':+b.dataset.id;render()});
+  if(cur=='all'){renderAll();return}
+  const zk=z(),ld=last(zk);
+  $('sub').textContent=ld?'· laatste dag: '+ld:'';
+  if(!ld){$('result').innerHTML='<p class="mut">Nog geen data. Voer een dag in of importeer een CSV.</p>';$('chart').innerHTML='';$('msg').textContent='';fillSettings();tbl();return}
+  const c=calc(zk,zk.dagen_data[ld]);
+  $('result').innerHTML=`<small>Echte winst op ${ld} (na inkoop, personeel en vaste kosten)</small>
+  <div class="big ${c.netto>=0?'ok':'bad'}">${eur(c.netto)}</div>
+  <div class="grid" style="margin-top:10px">
+  <div class="kpi"><span>Omzet excl. btw</span><b>${eur(c.omzet)}</b></div>
+  <div class="kpi"><span>Inkoop</span><b>${eur(c.inkoop)} <small>${pct(c.inkoop/c.omzet*100)}</small></b></div>
+  <div class="kpi"><span>Personeel</span><b>${eur(c.pers)} <small>${pct(c.pers/c.omzet*100)}</small></b></div>
+  <div class="kpi"><span>Prime cost (doel ${zk.doel}%)</span><b class="${cls(zk,c.primePct)}">${pct(c.primePct)}</b></div>
+  <div class="kpi"><span>Vaste kosten per dag</span><b>${eur(c.vast)}</b></div></div>`;
+  chart(zk);msg(zk,ld,c);fillSettings();tbl();
+}
+function chart(zk){
+  const ds=Object.keys(zk.dagen_data).sort().slice(-14);
+  const vals=ds.map(d=>calc(zk,zk.dagen_data[d]).netto);
+  const max=Math.max(1,...vals.map(Math.abs)),w=640,h=160,bw=w/ds.length;
+  $('chart').innerHTML=`<svg viewBox="0 0 ${w} ${h+20}" width="100%" role="img" aria-label="Resultaat per dag">
+  <line x1="0" x2="${w}" y1="${h/2}" y2="${h/2}" stroke="var(--line)"/>
+  ${vals.map((v,i)=>{const bh=Math.abs(v)/max*(h/2-6);const y=v>=0?h/2-bh:h/2;return `<rect x="${i*bw+4}" y="${y}" width="${bw-8}" height="${Math.max(bh,1)}" rx="3" fill="${v>=0?'var(--ok)':'var(--bad)'}"><title>${ds[i]}: ${eur(v)}</title></rect><text x="${i*bw+bw/2}" y="${h+14}" text-anchor="middle" font-size="10" fill="var(--mut)">${ds[i].slice(8)}</text>`}).join('')}</svg>`;
+}
+function msg(zk,ld,c){
+  const mm=ld.slice(0,7),days=Object.keys(zk.dagen_data).filter(d=>d.startsWith(mm));
+  const t=sum(zk,days),cm=calc(zk,t);const nettoM=days.reduce((a,d)=>a+calc(zk,zk.dagen_data[d]).netto,0);
+  $('msg').textContent=`☀️ ${zk.naam}, ${ld}
+Echte winst gisteren: ${eur(c.netto)}
+Omzet: ${eur(c.omzet)} (excl. btw)
+Inkoop: ${pct(c.inkoop/c.omzet*100)} · Personeel: ${pct(c.pers/c.omzet*100)}
+Prime cost: ${pct(c.primePct)} ${c.primePct<=zk.doel?'✅':'⚠️ boven doel '+zk.doel+'%'}
+
+Deze maand tot nu: ${eur(nettoM)} winst op ${eur(cm.omzet)} omzet (${days.length} dagen)`;
+}
+function renderAll(){
+  $('sub').textContent='· beide zaken';
+  const rows=S.zaken.map(zk=>{const ld=last(zk);if(!ld)return null;const c=calc(zk,zk.dagen_data[ld]);return {zk,ld,c}}).filter(Boolean);
+  const tot=rows.reduce((a,r)=>a+r.c.netto,0);
+  $('result').innerHTML=`<small>Echte winst laatste dag, beide zaken samen</small><div class="big ${tot>=0?'ok':'bad'}">${eur(tot)}</div>
+  <div class="grid" style="margin-top:10px">${rows.map(r=>`<div class="kpi"><span>${r.zk.naam} (${r.ld})</span><b>${eur(r.c.netto)}</b><small class="${cls(r.zk,r.c.primePct)}">prime cost ${pct(r.c.primePct)}</small></div>`).join('')}</div>`;
+  $('chart').innerHTML='<p class="mut">Kies een zaak voor de grafiek.</p>';
+  $('msg').textContent=rows.map(r=>`${r.zk.naam} ${r.ld}: ${eur(r.c.netto)} winst, prime cost ${pct(r.c.primePct)}`).join('\n')+`\nSamen: ${eur(tot)}`;
+  $('tbl').innerHTML='';
+}
+function tbl(){
+  const zk=z(),ds=Object.keys(zk.dagen_data).sort().reverse();
+  $('tbl').innerHTML='<tr><th>Datum</th><th>Omzet*</th><th>Inkoop</th><th>Personeel</th><th>Prime</th><th>Resultaat</th><th></th></tr>'+
+  ds.map(d=>{const c=calc(zk,zk.dagen_data[d]);return `<tr><td>${d}</td><td>${eur(c.omzet)}</td><td>${eur(c.inkoop)}</td><td>${eur(c.pers)}</td><td class="${cls(zk,c.primePct)}">${pct(c.primePct)}</td><td class="${c.netto>=0?'ok':'bad'}">${eur(c.netto)}</td><td><button data-del="${d}">×</button></td></tr>`}).join('')+
+  '<tr><td colspan="7"><small>*excl. btw</small></td></tr>';
+  document.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{delete zk.dagen_data[b.dataset.del];save();render()});
+}
+function fillSettings(){const zk=z();$('s_naam').value=zk.naam;$('s_btw').value=zk.btw;$('s_vast').value=zk.vast;$('s_dagen').value=zk.dagen;$('s_doel').value=zk.doel}
+$('s_save').onclick=()=>{const zk=z();zk.naam=$('s_naam').value||zk.naam;zk.btw=+$('s_btw').value||0;zk.vast=+$('s_vast').value||0;zk.dagen=+$('s_dagen').value||26;zk.doel=+$('s_doel').value||60;save();render()};
+$('save').onclick=()=>{if(cur=='all')return alert('Kies eerst een zaak.');const d=$('d').value;if(!d)return alert('Kies een datum.');const zk=z(),v=zk.dagen_data[d]||{};
+  ['o','p','i'].forEach(k=>{if($(k).value!=='')v[k]=+$(k).value});zk.dagen_data[d]=v;save();['o','p','i'].forEach(k=>$(k).value='');render()};
+$('copy').onclick=()=>navigator.clipboard&&navigator.clipboard.writeText($('msg').textContent);
+$('d').value=today();
+
+// CSV import
+let rows=[];
+function parseCSV(t){const first=t.split(/\r?\n/)[0],sep=(first.match(/;/g)||[]).length>(first.match(/,/g)||[]).length?';':(first.includes('\t')?'\t':',');
+  const out=[];let r=[],c='',q=false;for(let k=0;k<t.length;k++){const ch=t[k];
+    if(q){if(ch=='"'&&t[k+1]=='"'){c+='"';k++}else if(ch=='"')q=false;else c+=ch}
+    else if(ch=='"')q=true;else if(ch==sep){r.push(c);c=''}else if(ch=='\n'||ch=='\r'){if(ch=='\r'&&t[k+1]=='\n')k++;r.push(c);out.push(r);r=[];c=''}else c+=ch}
+  if(c||r.length){r.push(c);out.push(r)}return out.filter(x=>x.some(y=>y.trim()))}
+function num(s){s=String(s).replace(/[€\s]/g,'');if(/,\d{1,2}$/.test(s))s=s.replace(/\./g,'').replace(',','.');else s=s.replace(/,/g,'');return parseFloat(s)}
+function dat(s){s=String(s).trim();let m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);if(m)return `${m[1]}-${m[2]}-${m[3]}`;
+  m=s.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})/);if(m){const y=m[3].length==2?'20'+m[3]:m[3];return `${y}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`}return null}
+$('f').onchange=async e=>{const f=e.target.files[0];if(!f)return;rows=parseCSV(await f.text());
+  const h=rows[0].map((x,i)=>`<option value="${i}">${x.trim()||'kolom '+(i+1)}</option>`).join('');$('cd').innerHTML=h;$('ca').innerHTML=h;
+  const gd=rows[0].findIndex(x=>/dat/i.test(x)),ga=rows[0].findIndex(x=>/(totaal|total|bedrag|amount|omzet|kost|cost)/i.test(x));
+  if(gd>=0)$('cd').value=gd;if(ga>=0)$('ca').value=ga;$('impmsg').textContent=rows.length-1+' rijen gevonden.'};
+$('imp').onclick=()=>{if(cur=='all')return alert('Kies eerst een zaak.');if(rows.length<2)return alert('Kies eerst een bestand.');
+  const zk=z(),cd=+$('cd').value,ca=+$('ca').value,k=$('cat').value,agg={};let bad=0;
+  rows.slice(1).forEach(r=>{const d=dat(r[cd]),a=num(r[ca]);if(!d||isNaN(a)){bad++;return}agg[d]=(agg[d]||0)+a});
+  Object.entries(agg).forEach(([d,a])=>{const v=zk.dagen_data[d]||{};v[k]=Math.round(a*100)/100;zk.dagen_data[d]=v});
+  save();$('impmsg').textContent=`${Object.keys(agg).length} dagen geïmporteerd, ${bad} rijen overgeslagen.`;render()};
+render();
+</script>
+</body>
+</html>
